@@ -36,22 +36,238 @@ button,input,select,textarea{font:inherit}.loading{position:fixed;inset:0;z-inde
 <section class="panel hidden" id="logPanel"><div class="panel-heading"><h2>Log Activity</h2><span class="tag" id="logCount">0 RECORD</span></div><div id="logContent"></div><div class="log-foot"><span>Riwayat absensi yang tersimpan di perangkat ini</span></div></section>
 <footer class="footer">Made with ✦ for <strong>KHAI</strong> · Christmas Season 2026/2027</footer>
 </main>
-<script>
-const $=id=>document.getElementById(id);
-const STORAGE_KEY='khai_absensi_logs_v1';
-function updateClock(){const now=new Date();$('clock').textContent=now.toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});$('today').textContent=now.toLocaleDateString('id-ID',{day:'2-digit',month:'short',year:'numeric'});}
-updateClock();setInterval(updateClock,1000);setTimeout(()=>$('loading').classList.add('hide'),3000);
-function getLogs(){try{return JSON.parse(localStorage.getItem(STORAGE_KEY)||'[]')}catch{return []}}
-function showTab(tab){const isForm=tab==='form';$('formPanel').classList.toggle('hidden',!isForm);$('logPanel').classList.toggle('hidden',isForm);$('formTab').classList.toggle('active',isForm);$('logTab').classList.toggle('active',!isForm);if(!isForm)renderLogs();}
-$('formTab').addEventListener('click',()=>showTab('form'));$('logTab').addEventListener('click',()=>showTab('log'));
-function renderLogs(){const logs=getLogs();$('logCount').textContent=logs.length+' RECORD'+(logs.length===1?'':'S');if(!logs.length){$('logContent').innerHTML='<div class="empty"><div class="empty-icon">❄</div>Belum ada absensi yang masuk.<br>Data yang berhasil disubmit akan tampil di sini.</div>';return;}
-const rows=logs.slice().reverse().map(x=>`<tr><td>${escapeHTML(x.date)}</td><td><strong>${escapeHTML(x.name)}</strong></td><td>${escapeHTML(x.unit)}</td></tr>`).join('');$('logContent').innerHTML=`<div class="log-table-wrap"><table class="log-table"><thead><tr><th>Date</th><th>Name</th><th>Unit</th></tr></thead><tbody>${rows}</tbody></table></div>`;}
-function escapeHTML(value){return String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
-$('attendanceForm').addEventListener('submit',e=>{e.preventDefault();const name=$('name').value,unit=$('unit').value.trim(),job=document.querySelector('input[name="job"]:checked')?.value,duration=$('duration').value;if(!name||!unit||!job||!duration){showNotice('Mohon lengkapi semua field wajib (*).','err');return;}
-const now=new Date();const record={date:now.toLocaleDateString('id-ID',{day:'2-digit',month:'short',year:'numeric'}),time:now.toLocaleTimeString('id-ID'),name,unit,job,po:$('po').value.trim(),user:$('user').value.trim(),destination:$('destination').value.trim(),duration,notes:$('notes').value.trim()};const logs=getLogs();logs.push(record);try{localStorage.setItem(STORAGE_KEY,JSON.stringify(logs));showNotice('Absensi berhasil disimpan. Selamat bertugas! ✦','ok');$('attendanceForm').reset();}catch(err){showNotice('Gagal menyimpan data. Periksa ruang penyimpanan browser.','err');}});
-function showNotice(message,type){const n=$('notice');n.textContent=message;n.className='notice show '+type;}
 
-renderLogs();
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
+import {
+  getAuth,
+  signInAnonymously,
+  onAuthStateChanged
+} from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
+import {
+  getFirestore,
+  collection,
+  addDoc,
+  onSnapshot,
+  query,
+  orderBy,
+  serverTimestamp
+} from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
+
+// 1. FIREBASE CONFIGURATION
+const firebaseConfig = {
+  apiKey: "AIzaSyB1OOZL-rZJo6Oh-__byRcCI-v9hQNRhbk",
+  authDomain: "absensi-2027-b1a53.firebaseapp.com",
+  projectId: "absensi-2027-b1a53",
+  storageBucket: "absensi-2027-b1a53.firebasestorage.app",
+  messagingSenderId: "554403546575",
+  appId: "1:554403546575:web:6857b367f18afbaac83eba",
+  measurementId: "G-GWFQY1X5D5"
+};
+
+// 2. INITIALIZE FIREBASE
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+
+const $ = id => document.getElementById(id);
+
+// 3. CLOCK
+function updateClock() {
+  const now = new Date();
+
+  $('clock').textContent = now.toLocaleTimeString('id-ID', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false
+  });
+
+  $('today').textContent = now.toLocaleDateString('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric'
+  });
+}
+
+updateClock();
+setInterval(updateClock, 1000);
+
+setTimeout(() => {
+  $('loading').classList.add('hide');
+}, 3000);
+
+// 4. TAB NAVIGATION
+function showTab(tab) {
+  const isForm = tab === 'form';
+
+  $('formPanel').classList.toggle('hidden', !isForm);
+  $('logPanel').classList.toggle('hidden', isForm);
+
+  $('formTab').classList.toggle('active', isForm);
+  $('logTab').classList.toggle('active', !isForm);
+}
+
+$('formTab').addEventListener('click', () => showTab('form'));
+$('logTab').addEventListener('click', () => showTab('log'));
+
+// 5. SAFE HTML
+function escapeHTML(value) {
+  return String(value ?? '').replace(/[&<>"']/g, c => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+  }[c]));
+}
+
+// 6. DISPLAY FIRESTORE DATA
+function renderLogs(logs) {
+  $('logCount').textContent =
+    logs.length + ' RECORD' + (logs.length === 1 ? '' : 'S');
+
+  if (!logs.length) {
+    $('logContent').innerHTML = `
+      <div class="empty">
+        <div class="empty-icon">❄</div>
+        Belum ada absensi yang masuk.<br>
+        Data yang berhasil disubmit akan tampil di sini.
+      </div>`;
+    return;
+  }
+
+  const rows = logs.map(x => `
+    <tr>
+      <td>${escapeHTML(x.date)}</td>
+      <td><strong>${escapeHTML(x.name)}</strong></td>
+      <td>${escapeHTML(x.unit)}</td>
+    </tr>
+  `).join('');
+
+  $('logContent').innerHTML = `
+    <div class="log-table-wrap">
+      <table class="log-table">
+        <thead>
+          <tr>
+            <th>Date</th>
+            <th>Name</th>
+            <th>Unit</th>
+          </tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>`;
+}
+
+// 7. REAL-TIME FIRESTORE LISTENER
+function listenToAttendance() {
+  const attendanceQuery = query(
+    collection(db, 'attendance'),
+    orderBy('createdAt', 'desc')
+  );
+
+  onSnapshot(attendanceQuery, snapshot => {
+    const logs = snapshot.docs.map(doc => ({
+      id: doc.id,
+      ...doc.data()
+    }));
+
+    renderLogs(logs);
+
+  }, error => {
+    console.error('Firestore listener error:', error);
+    showNotice('Gagal memuat Log Activity. Periksa koneksi Firebase.', 'err');
+  });
+}
+
+// 8. AUTHENTICATION
+onAuthStateChanged(auth, async user => {
+  if (user) {
+    listenToAttendance();
+    return;
+  }
+
+  try {
+    await signInAnonymously(auth);
+  } catch (error) {
+    console.error('Authentication error:', error);
+    showNotice('Gagal menghubungkan Authentication Firebase.', 'err');
+  }
+});
+
+// 9. SUBMIT ATTENDANCE TO FIRESTORE
+$('attendanceForm').addEventListener('submit', async e => {
+  e.preventDefault();
+
+  const name = $('name').value;
+  const unit = $('unit').value.trim();
+  const job = document.querySelector(
+    'input[name="job"]:checked'
+  )?.value;
+  const duration = $('duration').value;
+
+  if (!name || !unit || !job || !duration) {
+    showNotice('Mohon lengkapi semua field wajib (*).', 'err');
+    return;
+  }
+
+  const now = new Date();
+
+  const record = {
+    date: now.toLocaleDateString('id-ID', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric'
+    }),
+
+    time: now.toLocaleTimeString('id-ID'),
+    name,
+    unit,
+    job,
+    po: $('po').value.trim(),
+    user: $('user').value.trim(),
+    destination: $('destination').value.trim(),
+    duration,
+    notes: $('notes').value.trim(),
+    createdAt: serverTimestamp()
+  };
+
+  const submitBtn = $('submitBtn');
+  submitBtn.disabled = true;
+
+  try {
+    await addDoc(collection(db, 'attendance'), record);
+
+    showNotice(
+      'Absensi berhasil tersimpan ke Firebase. Selamat bertugas! ✦',
+      'ok'
+    );
+
+    $('attendanceForm').reset();
+
+  } catch (error) {
+    console.error('Submit error:', error);
+
+    showNotice(
+      'Gagal menyimpan absensi. Periksa koneksi Firebase.',
+      'err'
+    );
+
+  } finally {
+    submitBtn.disabled = false;
+  }
+});
+
+// 10. NOTIFICATION
+function showNotice(message, type) {
+  const n = $('notice');
+  n.textContent = message;
+  n.className = 'notice show ' + type;
+}
+
+// INITIAL DISPLAY
+renderLogs([]);
 </script>
 </body>
 </html>
